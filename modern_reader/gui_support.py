@@ -36,6 +36,8 @@ def processing_label(result: DecodeResult | None) -> str:
         return "—"
     if result.recovered:
         return "Khử mờ + khôi phục lưới" if "deconv" in result.method else "Khôi phục lưới mã"
+    if result.method.startswith('rectangular_dpm:'):
+        return "Định vị viền + giải mã mềm RS"
     if result.method.startswith('compact_dpm:'):
         if ':deskew_' in result.method:
             return 'Chỉnh góc + xử lý kênh màu'

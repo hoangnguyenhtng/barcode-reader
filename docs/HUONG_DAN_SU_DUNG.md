@@ -57,6 +57,8 @@ Giới hạn là hợp tác: lời gọi thư viện đang chạy có thể vư�
 
 Với mã nhỏ trên kim loại, bước khử nền và chỉnh tỷ lệ ảnh tự chạy khi đọc trực tiếp chưa thành công. Chọn loại mã **Tự động** hoặc **Data Matrix** cho ảnh mẫu Data Matrix; không cần thao tác tăng nét thủ công. Kết quả và CSV ghi **Khử nền + chỉnh tỷ lệ ảnh** nếu bước này thành công. Xem [ca kiểm tra ảnh nhỏ](NANG_CAP_DPM_NHO.pdf) để biết số đo và phạm vi áp dụng.
 
+Với Data Matrix **chữ nhật** khắc laser trên kim loại (ví dụ 12×26, module sáng/tối đảo theo góc chiếu sáng), chương trình có thêm bước **định vị viền + giải mã mềm RS**: khớp mẫu viền chữ L và cạnh timing ở mọi kích thước chữ nhật chuẩn (8×18 đến 16×48), cả hai cực tính, tinh chỉnh hình học rồi giải mã Reed–Solomon từ giá trị mềm của từng module. Kết quả chỉ được chấp nhận khi ma trận đã sửa khớp với ảnh đo được, dữ liệu/pad hợp lệ và ZXing đọc lại độc lập từ bản dựng sạch; không đủ bằng chứng thì trả `NG`, không đoán nội dung. Kết quả và CSV ghi **Định vị viền + giải mã mềm RS** nếu bước này thành công. Ảnh chụp lại qua màn hình/ảnh ghép đã thu nhỏ có thể mất quá nhiều tín hiệu — khi đó hãy dùng file ảnh gốc độ phân giải đầy đủ.
+
 ## 6. Đọc code trên màn hình
 
 Bấm **Chụp màn hình**. Chương trình thu nhỏ cửa sổ của chính nó, chụp màn hình hiện tại, đưa ảnh vào danh sách và tự đọc. Đây là chụp từng lần theo thao tác người dùng, không phải ghi hình nền liên tục.

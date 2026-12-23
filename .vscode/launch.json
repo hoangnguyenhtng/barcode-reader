@@ -1,0 +1,41 @@
+{
+    "version": "0.2.0",
+    "inputs": [
+        {
+            "id": "imagePath",
+            "type": "promptString",
+            "description": "Đường dẫn ảnh hoặc thư mục ảnh cần đọc"
+        }
+    ],
+    "configurations": [
+        {
+            "name": "GUI: CodeReader Studio",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/read_code_gui.py",
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "CLI: đọc ảnh (balanced, JSON)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "modern_reader",
+            "args": ["${input:imagePath}", "--mode", "balanced", "--json"],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}",
+            "justMyCode": true
+        },
+        {
+            "name": "Test: file hiện tại",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "unittest",
+            "args": ["${fileBasenameNoExtension}"],
+            "console": "integratedTerminal",
+            "cwd": "${workspaceFolder}/tests",
+            "justMyCode": true
+        }
+    ]
+}

@@ -17,6 +17,7 @@ from .compact_dpm import MAX_SIDE as COMPACT_MAX_SIDE, optical_views, read_deske
 from .localization import deduplicate_detections
 from .models import DecodeResult, Detection, ReaderConfig
 from .recovery import get_engine, recover_user_roi
+from .rectangular_dpm import read_rectangular_dpm
 from .runtime import ACTIVE_CALL, BudgetExpired, CallState
 from .zxing_adapter import WEAK_FORMATS, build_formats, read_symbols
 
@@ -132,6 +133,8 @@ class CodeReader:
         self._matrix_formats = build_formats(matrix_requested) if matrix_requested else None
         self._pattern = re.compile(self.config.expected_pattern) if self.config.expected_pattern else None
         self._weak_only = all(name in WEAK_FORMATS for name in self.config.formats)
+        self._datamatrix_requested = any(
+            name == 'DataMatrix' or name.upper() == 'ALL' for name in self.config.formats)
 
     def read(self, image: Any, *, roi=None) -> str:
         result = self.read_detailed(image, roi=roi)
@@ -229,6 +232,17 @@ class CodeReader:
                     if rescue is not None:
                         hits, method = rescue
                         return self._finish(result, hits, method, bgr, gray, pads, offset)
+            # Rectangular Data Matrix (e.g. 12x26 laser-etched on metal) is
+            # invisible to the square grid-recovery engine and often to ZXing's
+            # finder.  A direct border-template + soft RS stage covers it
+            # before the expensive cascades below.
+            rectangular_strong = False
+            if self.config.enable_recovery and self._datamatrix_requested:
+                with _timed(result, 'rectangular_dpm'):
+                    rescue, rectangular_strong = self._rectangular_dpm(bgr, pads, state)
+                    if rescue is not None:
+                        hits, method = rescue
+                        return self._finish(result, hits, method, bgr, gray, pads, offset)
             # Industrial carriers benefit from the proven fast ROI path. Avoid running
             # a second preprocessing cascade first; numeric kernels below are accelerated.
             if pads and self.config.enable_recovery and not self._weak_only:
@@ -292,8 +306,24 @@ class CodeReader:
 
             if self.config.enable_recovery:
                 state.check()
-                with _timed(result, "recovery"):
-                    recovered = self._recover(bgr, state, result, user_roi=roi is not None)
+                # Strong rectangular evidence that still did not verify means
+                # the symbol is almost certainly rectangular; the square
+                # recovery engine cannot read it, so do not burn the whole
+                # balanced/fast budget there.  Maximum mode keeps the full
+                # search in case a second, square code is present.
+                recovery_deadline = state.deadline
+                if rectangular_strong and self.config.mode != "maximum":
+                    recovery_deadline = min(state.deadline, time.perf_counter() + 2.5)
+                original_deadline, state.deadline = state.deadline, recovery_deadline
+                try:
+                    with _timed(result, "recovery"):
+                        recovered = self._recover(bgr, state, result, user_roi=roi is not None)
+                except BudgetExpired:
+                    if time.perf_counter() >= original_deadline:
+                        raise
+                    recovered = None
+                finally:
+                    state.deadline = original_deadline
                     if result.status == "ambiguous":
                         return result
                     if recovered is not None:
@@ -320,6 +350,40 @@ class CodeReader:
             result.metrics.update(state.metrics)
             result.diagnostics.extend(state.diagnostics)
             ACTIVE_CALL.reset(token)
+
+    def _rectangular_dpm(self, bgr, pads, state):
+        """Run the rectangular Data Matrix stage; return (rescue, strong)."""
+        cap = {"fast": 0.85, "balanced": 2.0, "maximum": 4.5}[self.config.mode]
+        remaining = state.deadline - time.perf_counter()
+        if remaining <= 0.05:
+            return None, False
+        cap = min(cap, remaining * 0.65)
+        started = time.perf_counter()
+        if max(bgr.shape[:2]) <= 1100 or not pads:
+            crops = [(0, 0, bgr, "full")]
+        else:
+            crops = []
+            height, width = bgr.shape[:2]
+            for index, pad in enumerate(pads):
+                x0, y0, x1, y1 = pad["core_bbox"]
+                margin_x, margin_y = int((x1 - x0) * 0.12), int((y1 - y0) * 0.12)
+                x0, y0 = max(0, x0 - margin_x), max(0, y0 - margin_y)
+                x1, y1 = min(width, x1 + margin_x), min(height, y1 + margin_y)
+                crops.append((x0, y0, bgr[y0:y1, x0:x1], f"roi{index}"))
+        strong = False
+        for index, (x0, y0, crop, region) in enumerate(crops):
+            deadline = min(state.deadline, started + cap * (index + 1) / len(crops))
+            if time.perf_counter() >= deadline:
+                break
+            hits, method, metrics = read_rectangular_dpm(
+                crop, deadline=deadline, mode=self.config.mode)
+            state.metrics.update(metrics)
+            if metrics.get("rectangular_evidence_x100", 0) >= 95:
+                strong = True
+            if hits:
+                return (_translate(hits, crop.shape, crop.shape, (x0, y0)),
+                        f"{method}:{region}"), strong
+        return None, strong
 
     def _compact_dpm(self, bgr, pads, is_color, state):
         cap = {'fast': .15, 'balanced': .6, 'maximum': 1.2}[self.config.mode]
