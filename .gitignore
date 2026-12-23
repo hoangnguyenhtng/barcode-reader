@@ -1,0 +1,38 @@
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & distribution artifacts
+build/
+dist/
+*.exe
+*.zip
+*.zip.sha256
+
+# Heavy image datasets & runtime artifacts
+Image/
+Test Bonding SUB/
+Test QR SUB/
+artifacts/
+
+# Generated outputs & logs
+decoded_results.csv
+ket_qua.csv
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

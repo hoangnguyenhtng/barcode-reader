@@ -1,0 +1,5 @@
+pyinstaller==6.20.0
+reportlab>=4.4,<5
+python-pptx>=1.0,<2
+matplotlib>=3.10,<4
+pymupdf>=1.26,<2
