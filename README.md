@@ -1,4 +1,4 @@
-﻿# CodeReader Studio
+# CodeReader Studio
 
 Ứng dụng desktop đọc QR Code, DataMatrix/DPM và barcode từ ảnh. Mã nguồn chính nằm trong `modern_reader/`; `read_code_gui.py` là điểm chạy giao diện.
 

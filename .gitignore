@@ -27,6 +27,7 @@ Test QR SUB/
 artifacts/
 
 # Generated outputs & logs
+.review/
 decoded_results.csv
 ket_qua.csv
 *.log
