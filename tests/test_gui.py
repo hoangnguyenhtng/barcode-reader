@@ -458,6 +458,157 @@ class DesktopIntegrationTests(unittest.TestCase):
         self.assertEqual(item.result.code,'SCREEN-0007')
         self.assertIsNone(item.roi)
 
+    def test_new_folder_replaces_images_results_rois_filters_and_progress(self):
+        folder = Path(self.temporary.name)
+        first, second = folder / 'first', folder / 'second'
+        first.mkdir(); second.mkdir()
+        make_image(first / 'old.png', 'OLD-001')
+        make_image(second / 'new.png', 'NEW-002')
+        self.app.load_paths([first])
+        self.pump_until(lambda: not self.app._loading and self.app.viewer.image is not None)
+        self.app._roi_changed((10, 20, 110, 120))
+        old = self.app.items[self.app._selected_id]
+        old.result = DecodeResult(code='OLD-001', ok=True, status='ok')
+        self.app._batch_ids = {old.id}
+        self.app._processed = 1
+        self.app.search_var.set('old')
+        old_token, old_id = self.app._preview_token, old.id
+        self.app.load_paths([second])
+        self.pump_until(lambda: not self.app._loading and self.app.viewer.image is not None)
+        self.assertEqual({item.path for item in self.app.items.values()}, {second / 'new.png'})
+        self.assertEqual(set(self.app.folder_rois), {second})
+        self.assertTrue(all(item.roi is None and item.result is None for item in self.app.items.values()))
+        self.assertEqual(self.app.search_var.get(), '')
+        self.assertEqual(self.app.progress_var.get(), '0 / 0')
+        self.assertEqual(self.app._batch_ids, set())
+        self.assertEqual(self.app._processed, 0)
+        self.assertEqual(self.app.output_paths, {})
+        self.assertEqual(self.app.source_var.get(), str(second))
+        # An old background preview or CSV callback cannot revive the old folder.
+        current = self.app.viewer.image
+        self.app._handle_event('preview', (old_id, old_token), (Image.new('RGB', (8, 8)), (8, 8)))
+        self.assertIs(self.app.viewer.image, current)
+        status = self.app.status_var.get()
+        self.app._handle_event('saved', self.app._list_generation-1, {'paths': ['old.csv']})
+        self.assertEqual(self.app.status_var.get(), status)
+        self.assertTrue((first / 'old.png').is_file())
+        self.assertTrue((first / '_CodeReader/roi.json').is_file())
+
+    def test_open_empty_folder_clears_previous_preview_and_selection(self):
+        folder = Path(self.temporary.name)
+        empty = folder / 'empty'
+        empty.mkdir()
+        make_image(folder / 'old.png')
+        self.app.load_paths([folder / 'old.png'])
+        self.pump_until(lambda: not self.app._loading and self.app.viewer.image is not None)
+        self.app.load_paths([empty])
+        self.pump_until(lambda: not self.app._loading)
+        self.assertEqual(self.app.items, {})
+        self.assertEqual(self.app.tree.get_children(), ())
+        self.assertIsNone(self.app.viewer.image)
+        self.assertIsNone(self.app._selected_id)
+        self.assertEqual(str(self.app.start_button['state']), 'disabled')
+
+    def test_adding_individual_files_keeps_existing_images(self):
+        folder = Path(self.temporary.name)
+        for name in ('a.png', 'b.png'):
+            make_image(folder / name)
+        self.app.load_paths([folder / 'a.png'])
+        self.pump_until(lambda: not self.app._loading)
+        self.app.load_paths([folder / 'b.png'])
+        self.pump_until(lambda: not self.app._loading)
+        self.assertEqual({item.path.name for item in self.app.items.values()}, {'a.png', 'b.png'})
+
+    def test_cancel_folder_dialog_keeps_existing_workspace(self):
+        folder = Path(self.temporary.name)
+        make_image(folder / 'keep.png')
+        self.app.load_paths([folder])
+        self.pump_until(lambda: not self.app._loading and self.app.viewer.image is not None)
+        selected, image = self.app._selected_id, self.app.viewer.image
+        with patch('modern_reader.desktop.filedialog.askdirectory', return_value=''):
+            self.app.choose_folder()
+        self.assertEqual(self.app._selected_id, selected)
+        self.assertIs(self.app.viewer.image, image)
+        self.assertEqual(len(self.app.items), 1)
+
+    def roi_viewer(self):
+        from types import SimpleNamespace
+        viewer = self.app.viewer
+        viewer.set_image(Image.new('RGB', (300, 200)), (3000, 2000),
+                         [('x', 'ROI 1', (200, 100, 800, 600), 'pending')], 'x')
+        viewer.scale, viewer.offset = .5, (15, 20)
+        def event(x, y, state=0):
+            return SimpleNamespace(x=15+x*.5-viewer.canvas.canvasx(0),
+                                   y=20+y*.5-viewer.canvas.canvasy(0), state=state)
+        return viewer, event
+
+    def test_all_eight_roi_handles_resize_and_clamp_to_minimum(self):
+        for handle, point, end, expected in (
+            ('nw', (200, 100), (180, 80), (180, 80, 800, 600)),
+            ('n', (500, 100), (520, 80), (200, 80, 800, 600)),
+            ('ne', (800, 100), (820, 80), (200, 80, 820, 600)),
+            ('e', (800, 350), (820, 370), (200, 100, 820, 600)),
+            ('se', (800, 600), (820, 620), (200, 100, 820, 620)),
+            ('s', (500, 600), (520, 620), (200, 100, 800, 620)),
+            ('sw', (200, 600), (180, 620), (180, 100, 800, 620)),
+            ('w', (200, 350), (180, 370), (180, 100, 800, 600)),
+            ('w_clamped', (200, 350), (1200, 350), (792, 100, 800, 600)),
+        ):
+            with self.subTest(handle=handle):
+                viewer, event = self.roi_viewer()
+                self.assertEqual(len(viewer.canvas.find_withtag('roi_handle')), 8)
+                with patch.object(viewer, 'on_select'), patch.object(viewer, 'on_edit') as edited:
+                    viewer._begin_roi(event(*point))
+                    viewer._move_roi(event(*end))
+                    viewer._end_roi(event(*end))
+                    edited.assert_called_once_with('x', expected)
+
+    def test_roi_click_jitter_and_escape_never_commit_a_change(self):
+        viewer, event = self.roi_viewer()
+        with patch.object(viewer, 'on_roi') as added, patch.object(viewer, 'on_edit') as edited, patch.object(viewer, 'on_select'):
+            viewer._begin_roi(event(400, 300))
+            viewer._end_roi(event(402, 302))
+            edited.assert_not_called()
+            viewer._begin_roi(event(400, 300))
+            viewer._move_roi(event(500, 400))
+            viewer._escape()
+            viewer._end_roi(event(500, 400))
+            edited.assert_not_called()
+            added.assert_not_called()
+        self.assertIsNone(viewer.roi)
+        self.assertIsNone(viewer._escape())  # Idle Escape can still stop the app's decode session.
+
+    def test_pan_tool_never_changes_rois_and_draw_can_overlap(self):
+        viewer, event = self.roi_viewer()
+        with patch.object(viewer, 'on_roi') as added, patch.object(viewer, 'on_edit') as edited:
+            viewer.set_tool('pan')
+            viewer._begin_roi(event(400, 300))
+            viewer._move_roi(event(500, 400))
+            viewer._end_roi(event(500, 400))
+            added.assert_not_called()
+            edited.assert_not_called()
+            viewer.set_tool('draw')
+            viewer._begin_roi(event(400, 300))
+            viewer._move_roi(event(500, 400))
+            viewer._end_roi(event(500, 400))
+            added.assert_called_once_with((400, 300, 500, 400))
+            edited.assert_not_called()
+
+    def test_keyboard_nudge_moves_by_one_or_ten_pixels_and_locks_during_decode(self):
+        viewer, event = self.roi_viewer()
+        with patch.object(viewer, 'on_edit') as edited:
+            viewer._nudge(event(0, 0), 1, 0)
+            edited.assert_called_once_with('x', (201, 100, 801, 600))
+            edited.reset_mock()
+            viewer._nudge(event(0, 0, state=1), 0, -1)
+            edited.assert_called_once_with('x', (200, 90, 800, 590))
+            edited.reset_mock()
+            viewer.editable = False
+            viewer._nudge(event(0, 0), 1, 0)
+            viewer._begin_roi(event(400, 300))
+            viewer._end_roi(event(500, 400))
+            edited.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

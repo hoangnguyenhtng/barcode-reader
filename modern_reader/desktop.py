@@ -14,247 +14,25 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image
 
 from .gui_support import (
     DEFAULT_MODE_LABEL, FORMAT_LABELS, FORMAT_OPTIONS, MODE_BUDGETS, MODE_LABELS,
-    STATUS_LABELS, ImageItem, discover_images, export_csv, image_key, matches_filter, normalize_roi, processing_label,
+    STATUS_LABELS, ImageItem, discover_images, export_csv, image_key, matches_filter, processing_label,
 )
 from .gui_worker import DecodeSession, DecodeTask
 from .models import ReaderConfig
 from .localization import deduplicate_detections
 from .folder_session import FolderRois, application_data, result_paths
+from .image_viewer import ImageViewer
 
 
-BACKGROUND = "#f1f5f9"
-INK = "#142033"
-MUTED = "#64748b"
-BLUE = "#2563eb"
+BACKGROUND = "#eef2f7"
+INK = "#192b43"
+MUTED = "#697b91"
+BLUE = "#246bfd"
 GREEN = "#15803d"
 RED = "#dc2626"
-PREVIEW = "#111c2e"
-
-
-class ImageViewer(ttk.Frame):
-    def __init__(self, parent, on_roi, on_select=None, on_edit=None):
-        super().__init__(parent, style="Card.TFrame")
-        self.on_roi = on_roi
-        self.on_select = on_select
-        self.on_edit = on_edit
-        self.add_mode = False
-        self._drag_info = None
-        self.image = None
-        self.photo = None
-        self.original_size = (1, 1)
-        self.roi = None
-        self.regions = []
-        self.selected_id = None
-        self.detections = ()
-        self.editable = True
-        self.zoom = 1.0
-        self.scale = 1.0
-        self.offset = (0.0, 0.0)
-        self._drag = None
-        self._resize_callback = None
-        self.canvas = tk.Canvas(self, background=PREVIEW, highlightthickness=0,
-                                cursor="crosshair", width=600, height=500)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        self.x_scroll = ttk.Scrollbar(self, orient="horizontal", command=self.canvas.xview)
-        self.y_scroll = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
-        self.x_scroll.grid(row=1, column=0, sticky="ew")
-        self.y_scroll.grid(row=0, column=1, sticky="ns")
-        self.canvas.configure(xscrollcommand=self.x_scroll.set, yscrollcommand=self.y_scroll.set)
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-        self.canvas.bind("<Configure>", self._schedule_render)
-        self.canvas.bind("<ButtonPress-1>", self._begin_roi)
-        self.canvas.bind("<B1-Motion>", self._move_roi)
-        self.canvas.bind("<ButtonRelease-1>", self._end_roi)
-        self.canvas.bind("<MouseWheel>", self._wheel)
-        self.canvas.bind("<ButtonPress-2>", lambda event: self.canvas.scan_mark(event.x, event.y))
-        self.canvas.bind("<B2-Motion>", lambda event: self.canvas.scan_dragto(event.x, event.y, gain=1))
-        self.render()
-
-    def set_image(self, image, original_size, regions=(), selected_id=None, detections=()):
-        self.image, self.original_size = image, original_size
-        self.regions, self.selected_id = list(regions), selected_id
-        self.detections = detections
-        self.roi = self._drag = None
-        self._drag_info = None
-        self.zoom = 1.0
-        self.canvas.xview_moveto(0)
-        self.canvas.yview_moveto(0)
-        self.render()
-
-    def clear(self, message="Chọn một ảnh để xem trước"):
-        self.image = self.photo = None
-        self.roi = self._drag = None
-        self._drag_info = None
-        self.regions, self.detections = [], ()
-        self.canvas.delete("all")
-        self.canvas.configure(scrollregion=(0, 0, 1, 1))
-        self.canvas.create_text(max(250, self.canvas.winfo_width()) / 2,
-                                max(160, self.canvas.winfo_height()) / 2,
-                                text=message, fill="#94a3b8", font=("Segoe UI", 12), width=450)
-
-    def fit(self):
-        self.zoom = 1.0
-        self.canvas.xview_moveto(0)
-        self.canvas.yview_moveto(0)
-        self.render()
-
-    def _schedule_render(self, event=None):
-        if self._resize_callback is not None:
-            self.after_cancel(self._resize_callback)
-        self._resize_callback = self.after(80, self.render)
-
-    def render(self):
-        self._resize_callback = None
-        if self.image is None:
-            self.clear()
-            return
-        width, height = max(1, self.canvas.winfo_width()), max(1, self.canvas.winfo_height())
-        iw, ih = self.original_size
-        fit = min(max(1, width - 30) / iw, max(1, height - 30) / ih)
-        self.scale = min(fit * self.zoom, 3200 / max(iw, ih))
-        dw, dh = max(1, round(iw * self.scale)), max(1, round(ih * self.scale))
-        ox, oy = max(15, (width - dw) / 2), max(15, (height - dh) / 2)
-        self.offset = (ox, oy)
-        resized = self.image.resize((dw, dh), Image.Resampling.LANCZOS)
-        self.photo = ImageTk.PhotoImage(resized, master=self.canvas)
-        self.canvas.delete("all")
-        self.canvas.create_image(ox, oy, anchor="nw", image=self.photo)
-        self.canvas.configure(scrollregion=(0, 0, max(width, dw + 30), max(height, dh + 30)))
-        for index,detection in enumerate(self.detections,1):
-            if detection.polygon:
-                points = [coordinate for x, y in detection.polygon
-                          for coordinate in (ox + x * self.scale, oy + y * self.scale)]
-                estimated = detection.source == 'recovery_region'
-                self.canvas.create_polygon(points, outline="#4ade80", fill="", width=3,
-                                           dash=(6, 3) if estimated else (), tags=('detection', 'code_outline'))
-                label=detection.text.replace("\n"," ")
-                if len(label)>42:label=label[:39]+"…"
-                label_id=self.canvas.create_text(min(points[::2]),max(oy + 3, min(points[1::2])-22),
-                                                 text=f"Mã {index}: {label}" + (' (vùng đọc)' if estimated else ''),
-                                                 anchor="nw",fill="#4ade80", tags=('detection', 'code_label'),
-                                                 font=("Segoe UI",10,"bold"))
-                bounds=self.canvas.bbox(label_id)
-                if bounds:
-                    shift = max(0, bounds[2] - (ox + dw - 3))
-                    shift = min(shift, max(0, bounds[0] - ox - 3))
-                    self.canvas.move(label_id, -shift, 0)
-                    bounds=self.canvas.bbox(label_id)
-                    background=self.canvas.create_rectangle(bounds[0]-3,bounds[1]-2,bounds[2]+3,bounds[3]+2,
-                                                            fill="#0f1b30",outline="",tags='detection')
-                    self.canvas.tag_lower(background,label_id)
-        self._draw_roi()
-
-    def _draw_roi(self):
-        self.canvas.delete("roi")
-        ox, oy = self.offset
-        regions = list(self.regions)
-        if self.roi is not None:
-            regions.append((None, "ROI mới", self.roi, "pending"))
-        for region_id, label, bounds, status in regions:
-            x0, y0, x1, y1 = bounds
-            selected = region_id == self.selected_id
-            color = ("#4ade80" if status == "ok" else "#f87171" if status not in {"pending", "running"}
-                     else "#fbbf24" if status == "running" else "#38bdf8")
-            self.canvas.create_rectangle(ox + x0 * self.scale, oy + y0 * self.scale,
-                                         ox + x1 * self.scale, oy + y1 * self.scale,
-                                         outline=color, width=3 if selected else 2,
-                                         dash=() if selected else (6, 3), tags="roi")
-            self.canvas.create_text(ox + x0 * self.scale + 5, oy + y0 * self.scale + 5,
-                                    text=label, fill=color, anchor="nw",
-                                    font=("Segoe UI", 9, "bold"), tags="roi")
-            if selected and self.editable:
-                for x, y in ((x0,y0),(x1,y0),(x1,y1),(x0,y1)):
-                    cx, cy = ox+x*self.scale, oy+y*self.scale
-                    self.canvas.create_rectangle(cx-4,cy-4,cx+4,cy+4,fill=color,outline="white",tags="roi")
-
-    def _point(self, event):
-        ox, oy = self.offset
-        return ((self.canvas.canvasx(event.x) - ox) / self.scale,
-                (self.canvas.canvasy(event.y) - oy) / self.scale)
-
-    def _begin_roi(self, event):
-        if self.image is not None and self.editable:
-            self._drag = self._point(event)
-            self._drag_info = None
-            if not self.add_mode:
-                px, py = self._drag
-                tolerance = 7 / self.scale
-                regions = sorted(self.regions, key=lambda row: row[0] != self.selected_id)
-                for region_id, _, bounds, _ in regions:
-                    x0,y0,x1,y1 = bounds
-                    corner = next((i for i,(x,y) in enumerate(((x0,y0),(x1,y0),(x1,y1),(x0,y1)))
-                                   if abs(px-x)<=tolerance and abs(py-y)<=tolerance), None)
-                    if corner is not None or (x0<=px<=x1 and y0<=py<=y1):
-                        self._drag_info = (region_id,bounds,corner)
-                        break
-
-    def _move_roi(self, event):
-        if self._drag is not None:
-            self.roi = self._drag_bounds(event)
-            self._draw_roi()
-
-    def _drag_bounds(self, event):
-        point = self._point(event)
-        if self._drag_info is None:
-            return normalize_roi(self._drag, point, self.original_size, minimum=1)
-        _, (x0,y0,x1,y1), corner = self._drag_info
-        dx,dy = point[0]-self._drag[0],point[1]-self._drag[1]
-        width,height = self.original_size
-        if corner is None:
-            rw,rh = min(x1-x0,width),min(y1-y0,height)
-            nx=max(0,min(width-rw,round(x0+dx)));ny=max(0,min(height-rh,round(y0+dy)))
-            return nx,ny,nx+rw,ny+rh
-        values=[x0,y0,x1,y1]
-        if corner in (0,3): values[0]=x0+dx
-        else: values[2]=x1+dx
-        if corner in (0,1): values[1]=y0+dy
-        else: values[3]=y1+dy
-        return normalize_roi(values[:2],values[2:],self.original_size,minimum=8)
-
-    def _end_roi(self, event):
-        if self._drag is not None:
-            roi = self._drag_bounds(event)
-            start = self._drag
-            edit = self._drag_info
-            self._drag = None
-            self._drag_info = None
-            self.roi = None
-            self._draw_roi()
-            if edit is not None:
-                if self.on_select is not None:
-                    self.on_select(edit[0])
-                if roi is not None and roi != edit[1] and self.on_edit is not None:
-                    self.on_edit(edit[0],roi)
-            elif roi is not None and roi[2]-roi[0]>=8 and roi[3]-roi[1]>=8:
-                self.on_roi(roi)
-            elif self.on_select is not None and math.dist(start, self._point(event)) * self.scale < 5:
-                x, y = self._point(event)
-                for region_id, _, (x0, y0, x1, y1), _ in reversed(self.regions):
-                    if x0 <= x <= x1 and y0 <= y <= y1:
-                        self.on_select(region_id)
-                        break
-
-    def _wheel(self, event):
-        self.zoom_by(1.2 if event.delta > 0 else 1 / 1.2, event)
-        return "break"
-
-    def zoom_by(self, factor, event=None):
-        if self.image is not None:
-            # Keep the same image point under the cursor while zooming.
-            x = event.x if event is not None else self.canvas.winfo_width() / 2
-            y = event.y if event is not None else self.canvas.winfo_height() / 2
-            px = (self.canvas.canvasx(x) - self.offset[0]) / self.scale
-            py = (self.canvas.canvasy(y) - self.offset[1]) / self.scale
-            self.zoom = max(1.0, min(20.0, self.zoom * factor))
-            self.render()
-            region = tuple(map(float, self.canvas.cget("scrollregion").split()))
-            self.canvas.xview_moveto((self.offset[0] + px * self.scale - x) / max(1, region[2]))
-            self.canvas.yview_moveto((self.offset[1] + py * self.scale - y) / max(1, region[3]))
 
 
 class CodeReaderApp:
@@ -281,6 +59,7 @@ class CodeReaderApp:
         self._preview_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reader-preview")
         self._save_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reader-save")
         self._preview_token = 0
+        self._list_generation = 0
         self._selected_id = None
         self._replace_roi_id = None
         self._preview_future = None
@@ -310,41 +89,47 @@ class CodeReaderApp:
         style.configure("TLabel", background=BACKGROUND, foreground=INK, font=("Segoe UI", 10))
         style.configure("Card.TLabel", background="white", foreground=INK)
         style.configure("Muted.TLabel", background="white", foreground=MUTED, font=("Segoe UI", 9))
-        style.configure("TButton", padding=(9, 5), font=("Segoe UI", 10), background="white", foreground=INK)
-        style.map("TButton", background=[("active", "#e2e8f0")], foreground=[("disabled", "#94a3b8")])
+        style.configure("TButton", padding=(12, 8), font=("Segoe UI", 10), background="white", foreground=INK,
+                        borderwidth=0, relief="flat", focusthickness=0)
+        style.map("TButton", background=[("active", "#e4ecfa")], foreground=[("disabled", "#a0aec0")])
+        style.configure("Tool.TButton", padding=(9, 6), font=("Segoe UI", 9))
+        style.configure("Active.Tool.TButton", background="#e4edff", foreground=BLUE)
+        style.map("Active.Tool.TButton", background=[("active", "#d7e5ff")])
         style.configure("Primary.TButton", background=BLUE, foreground="white", font=("Segoe UI", 10, "bold"))
         style.map("Primary.TButton", background=[("disabled", "#93b4f5"), ("active", "#1d4ed8")], foreground=[("disabled", "#f8fafc")])
         style.configure("Stop.TButton", foreground=RED)
         style.configure("Treeview", background="white", fieldbackground="white", foreground=INK,
-                        rowheight=30, borderwidth=0, font=("Segoe UI", 10))
-        style.configure("Treeview.Heading", background="#e8eef5", foreground=MUTED,
+                        rowheight=38, borderwidth=0, font=("Segoe UI", 10))
+        style.configure("Treeview.Heading", background="#f3f6fb", foreground=MUTED,
                         padding=(8, 9), font=("Segoe UI", 9, "bold"), relief="flat")
         style.map("Treeview", background=[("selected", "#dbeafe")], foreground=[("selected", "#1e3a8a")])
         style.configure("TCombobox", padding=5, fieldbackground="white", background="white", arrowcolor=MUTED)
         style.map("TCombobox", fieldbackground=[("readonly", "white"), ("disabled", "#f1f5f9")])
         style.configure("TSpinbox", padding=5, fieldbackground="white", background="white", arrowcolor=MUTED)
         style.configure("Blue.Horizontal.TProgressbar", background=BLUE, troughcolor="#e2e8f0", borderwidth=0)
-        style.configure("TPanedwindow", background="#cbd5e1")
+        style.configure("TPanedwindow", background=BACKGROUND, sashwidth=8)
 
     def _build(self):
         self.root.columnconfigure(0, weight=1)
         self.root.rowconfigure(2, weight=1)
-        header = tk.Frame(self.root, bg="#0f1b30", padx=12, pady=5)
+        header = tk.Frame(self.root, bg="white", padx=18, pady=12)
         header.grid(row=0, column=0, sticky="ew")
-        brand = tk.Frame(header, bg="#0f1b30")
+        brand = tk.Frame(header, bg="white")
         brand.pack(side="left")
-        tk.Label(brand, text="CodeReader Studio", bg="#0f1b30", fg="white",
-                 font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        tk.Label(brand, text="▣  CodeReader Studio", bg="white", fg=INK,
+                 font=("Segoe UI", 18, "bold")).pack(anchor="w")
+        tk.Label(brand, text="QR CODE / DATAMATRIX / BARCODE", bg="white", fg=MUTED,
+                 font=("Segoe UI", 8)).pack(anchor="w", padx=(31, 0), pady=(2, 0))
         self.processing_var = tk.StringVar()
-        tk.Label(header, textvariable=self.processing_var, bg="#0f1b30", fg="#a9bad3",
+        tk.Label(header, textvariable=self.processing_var, bg="white", fg=MUTED,
                  font=("Segoe UI", 9)).pack(side="left", padx=(18, 0))
-        self.header_badge = tk.Label(header, text="●  Sẵn sàng", bg="#183b38", fg="#99f6d0",
-                                      padx=10, pady=3, font=("Segoe UI", 9, "bold"))
+        self.header_badge = tk.Label(header, text="●  Sẵn sàng", bg="#e6f6ee", fg=GREEN,
+                                      padx=12, pady=7, font=("Segoe UI", 9, "bold"))
         self.header_badge.pack(side="right")
 
         controls = ttk.Frame(self.root)
         self.controls = controls
-        controls.grid(row=1, column=0, sticky="ew", padx=10, pady=5)
+        controls.grid(row=1, column=0, sticky="ew", padx=14, pady=10)
         toolbar = ttk.Frame(controls)
         toolbar.pack(fill="x")
         self.add_button = ttk.Button(toolbar, text="＋ Thêm ảnh", command=self.choose_images)
@@ -353,7 +138,7 @@ class CodeReaderApp:
         self.folder_button.pack(side="left", padx=(0, 7))
         self.clear_button = ttk.Button(toolbar, text="Xóa danh sách", command=self.clear_list)
         self.capture_button = ttk.Button(toolbar, text="Chụp màn hình", command=self.capture_screen)
-        self.capture_button.pack(side="left", padx=(7,0))
+        self.capture_button.pack(side="left", padx=(0,7))
         menu = tk.Menu(self.root)
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(label="Mở thư mục", command=self.choose_folder)
@@ -401,18 +186,28 @@ class CodeReaderApp:
         self.timeout_var.trace_add("write", self._update_processing_hint)
         self._update_processing_hint()
 
+        source_bar = ttk.Frame(controls, style="Card.TFrame", padding=(12, 8))
+        source_bar.pack(fill="x", pady=(10, 0))
+        self.source_var = tk.StringVar(value="Chưa chọn thư mục ảnh")
+        ttk.Label(source_bar, text="NGUỒN  /", style="Muted.TLabel", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 10))
+        self.source_label = ttk.Label(source_bar, textvariable=self.source_var, style="Card.TLabel", width=1)
+        self.source_label.pack(side="left", fill="x", expand=True)
+        self.image_count_var = tk.StringVar(value="0 ảnh")
+        ttk.Label(source_bar, textvariable=self.image_count_var, style="Card.TLabel",
+                  foreground=BLUE, font=("Segoe UI", 10, "bold")).pack(side="right", padx=(12, 0))
+
         self.main_split = ttk.Panedwindow(self.root, orient="horizontal")
-        self.main_split.grid(row=2, column=0, sticky="nsew", padx=10, pady=(0, 5))
+        self.main_split.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 8))
         self.workspace_split = ttk.Panedwindow(self.main_split, orient="vertical")
         self.main_split.bind("<Configure>", self._initialize_panes)
         self.workspace_split.bind("<Configure>", self._initialize_panes)
-        picture = ttk.Frame(self.main_split, style="Card.TFrame", padding=6)
+        picture = ttk.Frame(self.main_split, style="Card.TFrame", padding=12)
         self.main_split.add(picture, weight=3)
         self.main_split.add(self.workspace_split, weight=2)
         picture.columnconfigure(0, weight=1)
         picture.rowconfigure(2, weight=1)
         picture_top = ttk.Frame(picture, style="Card.TFrame")
-        picture_top.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        picture_top.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         picture_top.columnconfigure(0, weight=1)
         self.picture_title = ttk.Label(picture_top, text="Ảnh đầu vào", style="Card.TLabel", width=1,
                                        font=("Segoe UI", 10, "bold"))
@@ -420,23 +215,24 @@ class CodeReaderApp:
         self.focus_button = ttk.Button(picture_top, text="Phóng khung ảnh (F11)", command=self.toggle_image_focus)
         self.focus_button.grid(row=0, column=1, padx=(4, 0))
         picture_actions = ttk.Frame(picture, style="Card.TFrame")
-        picture_actions.grid(row=1, column=0, sticky="ew", pady=(0, 4))
-        self.add_roi_button = ttk.Button(picture_actions, text="＋ ROI", command=self.new_roi)
+        picture_actions.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.select_tool_button = ttk.Button(picture_actions, text="↖ Chỉnh ROI", style="Active.Tool.TButton",
+                                             command=lambda: self.set_viewer_tool("select"))
+        self.select_tool_button.pack(side="left", padx=(0, 4))
+        self.add_roi_button = ttk.Button(picture_actions, text="＋ Vẽ ROI", style="Tool.TButton", command=self.new_roi)
         self.add_roi_button.pack(side="left",padx=(0,4))
+        self.pan_tool_button = ttk.Button(picture_actions, text="✥ Kéo ảnh", style="Tool.TButton",
+                                          command=lambda: self.set_viewer_tool("pan"))
+        self.pan_tool_button.pack(side="left")
         self.clear_roi_button = ttk.Button(picture_actions, text="Xóa ROI", command=self.clear_roi, state="disabled")
-        self.clear_roi_button.pack(side="right", padx=(4, 0))
         self.redraw_roi_button = ttk.Button(picture_actions, text="Vẽ lại ROI", command=self.redraw_roi, state="disabled")
         self.redraw_roi_button.pack(side="right", padx=(4, 0))
-        self.picture_read_button = ttk.Button(picture_actions, text="Đọc ảnh/ROI", command=self.start_selected, state="disabled")
-        self.picture_read_button.pack(side="right", padx=(4, 0))
-        self.fit_button = ttk.Button(picture_actions, text="Vừa khung", command=lambda: self.viewer.fit())
-        self.fit_button.pack(side="left", padx=(4, 0))
+        self.clear_roi_button.pack(side="right", padx=(4, 0))
         self.viewer = ImageViewer(picture, self._roi_changed, self._select_region, self._roi_edited)
+        self.viewer.on_tool_change = self._viewer_tool_changed
         self.viewer.grid(row=2, column=0, sticky="nsew")
-        ttk.Button(picture_actions, text="−", width=2, command=lambda: self.viewer.zoom_by(0.8)).pack(side="left", before=self.fit_button)
-        ttk.Button(picture_actions, text="+", width=2, command=lambda: self.viewer.zoom_by(1.25)).pack(side="left", before=self.fit_button)
-        self.roi_label = ttk.Label(picture, text="Kéo chuột trái để thêm ROI · Mỗi ROI chứa 1 mã · Cuộn để phóng ảnh",
-                                   style="Muted.TLabel", wraplength=650)
+        self.roi_label = ttk.Label(picture, text="Kéo vùng trống để vẽ ROI · Kéo cạnh/góc để đổi cỡ · Chuột phải để kéo ảnh",
+                                   style="Muted.TLabel", wraplength=650, font=("Segoe UI", 9))
         self.roi_label.grid(row=3, column=0, sticky="ew", pady=(4, 0))
         picture.bind("<Configure>", lambda event: self.roi_label.configure(wraplength=max(200, event.width - 16)))
         navigation=ttk.Frame(picture,style="Card.TFrame")
@@ -445,9 +241,21 @@ class CodeReaderApp:
         self.previous_button.pack(side="left")
         self.next_button=ttk.Button(navigation,text="Ảnh sau →",command=lambda:self.navigate_image(1))
         self.next_button.pack(side="left",padx=4)
-        self.reset_rois_button=ttk.Button(navigation,text="Bỏ ROI thư mục",command=self.clear_folder_rois)
+        self.fit_button = ttk.Button(navigation, text="Vừa ảnh", style="Tool.TButton", command=self.viewer.fit)
+        self.fit_button.pack(side="right")
+        ttk.Button(navigation, text="+", width=2, style="Tool.TButton", command=lambda: self.viewer.zoom_by(1.25)).pack(side="right", padx=2)
+        ttk.Label(navigation, textvariable=self.viewer.zoom_text, style="Muted.TLabel", width=5, anchor="center").pack(side="right")
+        ttk.Button(navigation, text="−", width=2, style="Tool.TButton", command=lambda: self.viewer.zoom_by(0.8)).pack(side="right", padx=2)
+        self.focus_roi_button = ttk.Button(navigation, text="Phóng ROI", style="Tool.TButton", command=self.viewer.focus_roi)
+        self.focus_roi_button.pack(side="right", padx=(0, 5))
+        roi_actions = ttk.Frame(picture, style="Card.TFrame")
+        roi_actions.grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        self.picture_read_button = ttk.Button(roi_actions, text="Đọc ảnh / ROI", style="Primary.TButton",
+                                              command=self.start_selected, state="disabled")
+        self.picture_read_button.pack(side="left")
+        self.reset_rois_button=ttk.Button(roi_actions,text="Bỏ ROI thư mục", style="Tool.TButton",command=self.clear_folder_rois)
         self.reset_rois_button.pack(side="right")
-        self.apply_roi_button=ttk.Button(navigation,text="Áp dụng ROI cho thư mục",command=self.apply_roi_to_folder)
+        self.apply_roi_button=ttk.Button(roi_actions,text="Áp dụng cả thư mục", style="Tool.TButton",command=self.apply_roi_to_folder)
         self.apply_roi_button.pack(side="right",padx=4)
 
         sidebar = ttk.Frame(self.workspace_split, style="Card.TFrame", padding=10)
@@ -475,7 +283,7 @@ class CodeReaderApp:
         self.detail_note.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         sidebar.bind("<Configure>", lambda event: self.detail_note.configure(wraplength=max(200, event.width - 24)))
 
-        table_card = ttk.Frame(self.workspace_split, style="Card.TFrame", padding=6)
+        table_card = ttk.Frame(self.workspace_split, style="Card.TFrame", padding=12)
         self.table_card = table_card
         self.workspace_split.add(table_card, weight=3)
         self.workspace_split.add(sidebar, weight=0)
@@ -564,11 +372,31 @@ class CodeReaderApp:
         self.root.after_idle(self.viewer.render)
 
     def _escape(self, event=None):
-        if self._busy:
+        if self._replace_roi_id is not None or self.viewer.add_mode or self.viewer._drag is not None:
+            self.set_viewer_tool("select")
+        elif self._busy:
             self.stop()
         elif self._image_focus:
             self.toggle_image_focus()
         return "break"
+
+    def _viewer_tool_changed(self, tool):
+        if tool != "draw":
+            self._replace_roi_id = None
+        for name, button in (("select", self.select_tool_button), ("draw", self.add_roi_button),
+                             ("pan", self.pan_tool_button)):
+            button.configure(style="Active.Tool.TButton" if name == tool else "Tool.TButton")
+
+    def set_viewer_tool(self, tool):
+        if tool == "draw" and not self.viewer.editable:
+            return
+        self.viewer.set_tool(tool)
+        hints = {
+            "select": "Kéo trong ROI để di chuyển; kéo 8 điểm hoặc cạnh để đổi cỡ. Phím mũi tên: 1 px; Shift: 10 px.",
+            "draw": "Kéo trên ảnh để vẽ ROI mới. Nhấn Esc để hủy.",
+            "pan": "Giữ chuột trái để kéo ảnh. Cuộn để phóng tại con trỏ. Chuột phải hoặc Space + kéo cũng di chuyển ảnh.",
+        }
+        self.status_var.set(hints[tool])
 
     def _bind_shortcuts(self):
         self.root.bind("<Control-o>", lambda event: self.choose_images())
@@ -597,7 +425,7 @@ class CodeReaderApp:
             return
         path = filedialog.askdirectory(parent=self.root, title="Chọn thư mục ảnh")
         if path:
-            self.load_paths([path])
+            self.load_paths([path], replace=True)
 
     def navigate_image(self,step):
         current=self.items.get(self._selected_id)
@@ -667,6 +495,7 @@ class CodeReaderApp:
             if item is not None and item.path.parent in groups:
                 groups[item.path.parent].append(replace(item,configuration=dict(item.configuration)))
         destinations=dict(self.output_paths)
+        generation = self._list_generation
         def save():
             for folder,items in groups.items():
                 export_csv(destinations[folder],sorted(items,key=lambda item:(item.path.name,item.roi_number)))
@@ -674,18 +503,25 @@ class CodeReaderApp:
         self._save_future=self._save_pool.submit(save)
         def saved(future):
             try:
-                self._events.put(("saved",None,{"paths":future.result()}))
+                self._events.put(("saved",generation,{"paths":future.result()}))
             except Exception as exc:
-                self._events.put(("saved",None,{"error":str(exc)}))
+                self._events.put(("saved",generation,{"error":str(exc)}))
         self._save_future.add_done_callback(saved)
 
-    def load_paths(self, paths):
+    def load_paths(self, paths, *, replace=None):
         if self._busy or self._loading or self._closing:
             return
+        paths = list(paths)
+        # A folder starts a fresh workspace; explicit image selection adds files.
+        if replace is None:
+            replace = any(Path(path).is_dir() for path in paths)
+        if replace:
+            self.clear_list()
+        self.viewer.set_tool("select")
         self._loading = True
         self.status_var.set("Đang tìm ảnh trong thư mục…")
         self._update_controls()
-        future = self._preview_pool.submit(discover_images, list(paths))
+        future = self._preview_pool.submit(discover_images, paths)
 
         def collected(completed):
             try:
@@ -715,6 +551,13 @@ class CodeReaderApp:
             self._sync_folder_targets(folder)
         self._refresh_table()
         self._refresh_summary()
+        folders = sorted({item.path.parent for item in self.items.values()})
+        if len(folders) == 1:
+            self.source_var.set(str(folders[0]))
+        elif folders:
+            self.source_var.set(f"{len(folders)} thư mục · {folders[0]}")
+        else:
+            self.source_var.set("Thư mục không có ảnh hỗ trợ")
         self._update_controls()
         self.status_var.set(f"Đã thêm {len(added)} ảnh. Không có ROI: đọc toàn ảnh; ROI được dùng chung trong thư mục."
                             + (f" Lỗi nạp ROI: {warnings[0]}" if warnings else ""))
@@ -764,6 +607,15 @@ class CodeReaderApp:
             return
         self._preview_token += 1
         self._save_auto_snapshot(force=True)
+        self._list_generation += 1
+        self._save_again = False
+        self._batch_ids.clear()
+        self._processed = 0
+        self._started_at = None
+        if self._preview_future is not None:
+            self._preview_future.cancel()
+            self._preview_future = None
+        self._cached_preview.cache_clear()
         self.items.clear()
         self.folder_rois.clear()
         self.output_paths={}
@@ -772,14 +624,17 @@ class CodeReaderApp:
         self._replace_roi_id = None
         self.search_var.set("")
         self.filter_var.set("Tất cả")
+        self.source_var.set("Chưa chọn thư mục ảnh")
         self._refresh_table()
         self._refresh_summary()
         self.viewer.clear()
+        self.viewer.set_tool("select")
         self._show_details(None)
         self._update_controls()
         self.progress.configure(value=0, maximum=1)
         self.progress_var.set("0 / 0")
         self.status_var.set("Đã xóa danh sách. Thêm ảnh để bắt đầu lượt mới.")
+        self.header_badge.configure(text="●  Sẵn sàng", bg="#e6f6ee", fg=GREEN)
 
     def _row_values(self, item):
         result = item.result
@@ -818,6 +673,7 @@ class CodeReaderApp:
         ng = sum(item.result is not None and not item.result.ok for item in self.items.values())
         pending = len(self.items) - ok - ng
         self.summary_var.set(f"{len(self._path_keys)} ảnh · {regions} ROI · {ok} đọc được · {ng} NG · {pending} chưa đọc")
+        self.image_count_var.set(f"{len(self._path_keys)} ảnh")
 
     def _update_controls(self):
         locked = self._busy or self._loading or self._closing or self._capturing
@@ -834,10 +690,12 @@ class CodeReaderApp:
             spin.configure(state="disabled" if locked else "normal")
         selected = self.items.get(self._selected_id)
         self.clear_roi_button.configure(state="normal" if selected and selected.roi and not locked else "disabled")
+        self.focus_roi_button.configure(state="normal" if selected and selected.roi else "disabled")
         self.redraw_roi_button.configure(state="normal" if selected and selected.roi and not locked else "disabled")
         self.apply_roi_button.configure(state=self.redraw_roi_button["state"])
         self.reset_rois_button.configure(state="normal" if selected and self.folder_rois.get(selected.path.parent,FolderRois(selected.path.parent)).templates and not locked else "disabled")
         self.add_roi_button.configure(state="normal" if selected and not locked else "disabled")
+        self.select_tool_button.configure(state="normal" if selected and not locked else "disabled")
         for button in (self.previous_button,self.next_button):
             button.configure(state="normal" if len(self._path_keys)>1 and not self._loading else "disabled")
         self.viewer.editable = not locked
@@ -924,9 +782,9 @@ class CodeReaderApp:
         self.detail_note.configure(text=notes.get(status, ""))
         if item is not None and item.roi:
             x0, y0, x1, y1 = item.roi
-            self.roi_label.configure(text=f"ROI {item.roi_number}: ({x0}, {y0}) → ({x1}, {y1}) · {x1 - x0} × {y1 - y0} px · Kéo: di chuyển · Góc: đổi kích thước")
+            self.roi_label.configure(text=f"ROI {item.roi_number} · X {x0}   Y {y0} · {x1 - x0} × {y1 - y0} px · Kéo cạnh/góc để đổi cỡ · Esc: hủy")
         else:
-            self.roi_label.configure(text="Đọc toàn ảnh khi chưa có ROI · ＋ ROI: thêm vùng dùng chung thư mục · Cuộn để phóng ảnh")
+            self.roi_label.configure(text="Kéo vùng trống để vẽ ROI · Cuộn: phóng ảnh · Chuột phải: kéo ảnh · Chưa có ROI: đọc toàn ảnh")
             if result is None:
                 self.detail_note.configure(text="Bấm Đọc chọn/Đọc tất cả để tự tìm mã trên toàn ảnh. Có thể vẽ ROI nếu cần.")
 
@@ -953,7 +811,7 @@ class CodeReaderApp:
         self.viewer.regions = self._regions_for(item.path) if item is not None else []
         self.viewer.selected_id = self._selected_id
         self.viewer.detections = self._detections_for(item.path) if item is not None else ()
-        self.viewer.render()
+        self.viewer.refresh_overlays()
 
     def _select_region(self, item_id):
         if item_id not in self.items:
@@ -982,7 +840,7 @@ class CodeReaderApp:
         error=self._persist_book(book)
         self._sync_folder_targets(item.path.parent)
         item=next(row for row in self.items.values() if row.path==item.path and row.roi_number==number)
-        self.viewer.add_mode=False
+        self.viewer.set_tool("select")
         self._refresh_table();self._select_region(item.id)
         self._sync_viewer()
         self._refresh_summary()
@@ -994,7 +852,7 @@ class CodeReaderApp:
         if not self.viewer.editable:
             return
         self._replace_roi_id=None
-        self.viewer.add_mode=True
+        self.viewer.set_tool("draw")
         self.status_var.set("Kéo khung mới trên ảnh. ROI mới sẽ dùng chung cho các ảnh trong cùng thư mục.")
 
     def _roi_edited(self,item_id,roi):
@@ -1007,7 +865,7 @@ class CodeReaderApp:
         book.edit(item.path.name,item.roi_number,roi)
         error=self._persist_book(book)
         self._sync_folder_targets(item.path.parent)
-        self.viewer.add_mode=False
+        self.viewer.set_tool("select")
         self._update_row(item);self._sync_viewer();self._refresh_summary();self._show_details(item);self._update_controls()
         self.status_var.set("Đã chỉnh ROI riêng cho ảnh này; các ảnh khác giữ nguyên tọa độ."+error)
 
@@ -1034,6 +892,7 @@ class CodeReaderApp:
         error=self._persist_book(book)
         self._sync_folder_targets(path.parent)
         self._replace_roi_id=None
+        self.viewer.set_tool("select")
         self._refresh_table()
         target=next(row for row in self.items.values() if row.path==path)
         self._select_region(target.id);self._sync_viewer();self._refresh_summary();self._show_details(target);self._update_controls()
@@ -1043,8 +902,8 @@ class CodeReaderApp:
         item = self.items.get(self._selected_id)
         if self._busy or self._loading or self._closing or item is None or item.roi is None:
             return
+        self.viewer.set_tool("draw")
         self._replace_roi_id = item.id
-        self.viewer.add_mode=True
         self.status_var.set(f"Kéo chuột để vẽ lại ROI {item.roi_number}. Kết quả vùng này sẽ được xóa khi đổi khung.")
 
     def clear_roi(self):
@@ -1203,6 +1062,8 @@ class CodeReaderApp:
                 self._sync_viewer()
             self._queue_auto_save()
         elif kind == "saved":
+            if item_id != self._list_generation:
+                return
             if "error" in payload:
                 self.status_var.set(f"Chưa lưu được CSV tự động: {payload['error']}. Có thể dùng Xuất CSV.")
             elif not self._busy:
@@ -1222,7 +1083,7 @@ class CodeReaderApp:
             elapsed = time.monotonic() - self._started_at if self._started_at else 0
             label = "Đã dừng" if payload["cancelled"] else ("Lượt đọc bị lỗi" if payload["failed"] else "Đã hoàn tất")
             self.status_var.set(f"{label}: {self._processed}/{len(self._batch_ids)} ảnh/vùng · {elapsed:.1f} giây")
-            self.header_badge.configure(text="●  Sẵn sàng", bg="#183b38", fg="#99f6d0")
+            self.header_badge.configure(text="●  Sẵn sàng", bg="#e6f6ee", fg=GREEN)
             self._save_auto_snapshot(force=True)
             self._update_controls()
             self._show_details(self.items.get(self._selected_id))

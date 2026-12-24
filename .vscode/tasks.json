@@ -13,6 +13,7 @@
                 "tests.test_localization",
                 "tests.test_modern_reader",
                 "tests.test_rectangular_dpm",
+                "tests.test_qrcode",
                 "-v"
             ],
             "options": { "cwd": "${workspaceFolder}" },
@@ -20,10 +21,10 @@
             "problemMatcher": []
         },
         {
-            "label": "Cài dependencies (modern)",
+            "label": "Cài dependencies",
             "type": "shell",
             "command": "${command:python.interpreterPath}",
-            "args": ["-m", "pip", "install", "-r", "requirements-modern.txt"],
+            "args": ["-m", "pip", "install", "-r", "requirements.txt", "-c", "constraints.txt"],
             "options": { "cwd": "${workspaceFolder}" },
             "problemMatcher": []
         }

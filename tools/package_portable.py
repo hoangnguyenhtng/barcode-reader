@@ -1,4 +1,4 @@
-"""Collect documentation, dependency notices and verification in the portable ZIP."""
+"""Collect the application and dependency notices in a portable ZIP."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -27,21 +27,21 @@ def main():
     executable = pack / 'CodeReader_Studio.exe'
     if not executable.is_file():
         raise SystemExit('Build CodeReader_Studio.spec before packaging.')
-    shutil.copytree(ROOT / 'docs', pack / 'docs', dirs_exist_ok=True)
     (pack / 'README.md').write_text(
         '# CodeReader Studio — bản portable\n\n'
         'Mở **CodeReader_Studio.exe** trong thư mục này. Giữ nguyên thư mục **_internal** bên cạnh EXE. '
         'Không cần cài Python.\n\n'
         '- Mở thư mục ảnh, bấm Đọc tất cả. Chưa có ROI thì đọc toàn ảnh.\n'
         '- Vẽ ROI để giới hạn vùng đọc; mẫu ROI dùng chung theo thư mục.\n'
-        '- Kéo/đổi kích thước ROI để chỉnh riêng ảnh đang xem; dùng nút áp dụng nếu muốn cập nhật cả thư mục.\n'
+        '- Mở thư mục mới thay toàn bộ danh sách ảnh cũ; Thêm ảnh giữ các ảnh đang có.\n'
+        '- Chỉnh ROI bằng 8 điểm hoặc kéo cạnh; dùng nút áp dụng nếu muốn cập nhật cả thư mục.\n'
         '- CSV tự lưu trong thư mục ảnh: `_CodeReader/ket_qua_*.csv`.\n'
         '- Nút Chụp màn hình hỗ trợ đọc mã trên desktop đang hoạt động.\n'
-        '- F11 phóng khung ảnh; cuộn chuột để zoom.\n\n'
-        'Mở [trang tài liệu](docs/index.html) để đọc tổng quan, bài giảng PDF, 29 slide PowerPoint và hướng dẫn.\n\n'
-        'Thư mục `verification` chứa bản sao báo cáo thực nghiệm. Các đường dẫn `artifacts/...` trong tài liệu '
-        'chỉ vị trí trong project nguồn; báo cáo cùng tên được kèm tại đây. '
-        '`build_info.json` ghi môi trường và mã kiểm tra EXE. `licenses` chứa thông báo giấy phép phụ thuộc.\n',
+        '- F11 phóng khung ảnh; cuộn chuột để zoom tại con trỏ.\n'
+        '- Chuột phải / Space + kéo: di chuyển ảnh. Esc: hủy chỉnh ROI.\n'
+        '- Chọn ROI rồi dùng phím mũi tên để dịch 1 px, Shift + mũi tên để dịch 10 px.\n\n'
+        '`build_info.json` ghi môi trường và mã kiểm tra EXE. '
+        '`licenses` chứa thông báo giấy phép phụ thuộc.\n',
         encoding='utf-8')
     notices = pack / 'licenses'
     notices.mkdir(exist_ok=True)
@@ -67,17 +67,6 @@ def main():
             destination = notices / 'Tcl-Tk' / source.relative_to(pack / '_internal')
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
-    verification = pack / 'verification'
-    verification.mkdir(exist_ok=True)
-    for name in ('complete_before.json', 'complete_after.json', 'preview_performance.json',
-                 'portable_selftest_final.json', 'course_validation.json', 'blurred_roi_after.json',
-                 'desktop_review.json', 'compact_dpm_before.json', 'compact_dpm_after.json',
-                 'compact_dpm_regression.json', 'portable_selftest_compact_dpm.json',
-                 'code_regions_review.json', 'qr_sub_95503091_before.jsonl', 'qr_sub_95503091_after.jsonl',
-                 'qr_sub_shared_roi_after.json', 'portable_selftest_qr_sub_roi.json'):
-        source = ROOT / 'artifacts' / name
-        if source.exists():
-            shutil.copyfile(source, verification / name)
     with executable.open('rb') as stream:
         executable_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     manifest = {
@@ -87,7 +76,7 @@ def main():
         'platform': platform.platform(),
         'dependencies': {name: metadata.version(name) for name in RUNTIME},
         'exe_sha256': executable_digest,
-        'instructions': 'Keep CodeReader_Studio.exe beside _internal. Open docs/index.html for the course.',
+        'instructions': 'Keep CodeReader_Studio.exe beside _internal. Read README.md for usage.',
     }
     (pack / 'build_info.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     archive = ROOT / 'CodeReader_Studio_Portable.zip'
